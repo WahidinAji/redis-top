@@ -1,0 +1,64 @@
+# Tests against Redis and model-checks the spec on every push to main. A v* tag also builds
+# static binaries and publishes them as a GitHub release, which install.sh downloads from.
+name: release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  spec:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Model-check the spec
+        run: |
+          spec/check.sh MC
+          spec/check.sh MC_safety
+      - name: Each safeguard switched off must fail
+        run: |
+          for cfg in MC_noseq MC_nogen MC_nodedupe; do
+            code=0
+            spec/check.sh "$cfg" > "$cfg.log" 2>&1 || code=$?
+            # TLC exits with 12 when it finds a safety violation.
+            if [ "$code" -ne 12 ]; then
+              cat "$cfg.log"
+              echo "$cfg: expected a violation, TLC exited with $code"
+              exit 1
+            fi
+          done
+
+  release:
+    runs-on: ubuntu-latest
+    needs: spec
+    services:
+      redis:
+        image: redis:7-bookworm
+        ports: ["6379:6379"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Test
+        env:
+          REDIS_TEST_ADDR: 127.0.0.1:6379
+        run: go test -race ./...
+      - name: Build
+        run: |
+          mkdir dist
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            os=${target%/*} arch=${target#*/}
+            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags="-s -w" \
+              -o dist/redis-top-$os-$arch .
+          done
+          cd dist && sha256sum redis-top-* > checksums.txt
+      - name: Publish
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes
