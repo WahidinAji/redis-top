@@ -60,8 +60,9 @@ func (m model) header(W int) string {
 		label = m.cfg.name + " · " + label
 	}
 	left := sBold.Render(" Redis top") + sDim.Render(" · "+label)
+	extra := ""
 	if m.in.version != "" {
-		left += sDim.Render(fmt.Sprintf(" · v%s %s · up %s", m.in.version, m.in.role, fmtDur(m.in.uptime)))
+		extra = sDim.Render(fmt.Sprintf(" · v%s %s · up %s", m.in.version, m.in.role, fmtDur(m.in.uptime)))
 	}
 	right := fg(cRed).Bold(true).Render("● offline ")
 	if m.inErr == nil {
@@ -72,6 +73,10 @@ func (m model) header(W int) string {
 		right = fmt.Sprintf("mem %s · %s %s · %s ops/s · hits %s · %s %s ",
 			fg(cBlue).Render(m.in.memory), fmtInt(m.in.clients), plural(m.in.clients, "client", "clients"),
 			fg(cGreen).Render(fmtInt(m.in.ops)), hit, fmtInt(m.in.keys), plural(m.in.keys, "key", "keys"))
+	}
+	// On a narrow terminal the version and uptime go first, then the server stats.
+	if ansi.StringWidth(left+extra+right) < W {
+		left += extra
 	}
 	gap := W - ansi.StringWidth(left) - ansi.StringWidth(right)
 	if gap < 1 {
