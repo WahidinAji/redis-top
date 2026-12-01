@@ -8,6 +8,12 @@ pane shows the selected key's value.
 It walks the keyspace with `SCAN`, never `KEYS`, so it doesn't block Redis on a large database.
 It sends only the read commands listed in [`redis.go`](redis.go) and refuses everything else.
 
+## Preview
+
+![redis-top showing live stats, a key tree, and the fields of a Redis hash](docs/preview.png)
+
+Download the [full HTML gallery](docs/gallery.html) and open it in a browser to see all seven terminal captures.
+
 ## Install
 
 On Linux or macOS, download the latest release into `/usr/local/bin`:
