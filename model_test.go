@@ -21,6 +21,7 @@ type request struct {
 	pattern string
 	seq     int
 	key     string
+	keys    []string
 	msg     tea.Msg
 }
 
@@ -33,6 +34,11 @@ func (f fakeBackend) scan(gen int, cursor, pattern string) tea.Cmd {
 
 func (f fakeBackend) value(seq int, key string) tea.Cmd {
 	*f.reqs = append(*f.reqs, request{kind: "value", seq: seq, key: key})
+	return nil
+}
+
+func (f fakeBackend) meta(keys []string) tea.Cmd {
+	*f.reqs = append(*f.reqs, request{kind: "meta", keys: keys})
 	return nil
 }
 
@@ -87,6 +93,15 @@ func (r *fakeRedis) serve(q request, rng *rand.Rand) tea.Msg {
 			v.typ, v.str = "string", fmt.Sprintf("%d@%d", ver, r.clock)
 		}
 		return valueMsg{seq: q.seq, val: v}
+	case "meta":
+		out := metaMsg{}
+		for _, k := range q.keys {
+			out[k] = meta{typ: "none", at: time.Unix(int64(r.clock), 0)}
+			if _, ok := r.db[k]; ok {
+				out[k] = meta{typ: "string", pttl: -1, memory: 8, at: time.Unix(int64(r.clock), 0)}
+			}
+		}
+		return out
 	default:
 		return q.msg
 	}
@@ -109,6 +124,12 @@ func key(s string) tea.KeyMsg {
 		return tea.KeyMsg{Type: tea.KeyHome}
 	case "end":
 		return tea.KeyMsg{Type: tea.KeyEnd}
+	case "right":
+		return tea.KeyMsg{Type: tea.KeyRight}
+	case "left":
+		return tea.KeyMsg{Type: tea.KeyLeft}
+	case "esc":
+		return tea.KeyMsg{Type: tea.KeyEsc}
 	}
 	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}
 }
@@ -138,6 +159,19 @@ func take(t *testing.T, reqs *[]request, kind string) request {
 	return request{}
 }
 
+// takeRead removes the pause before a value read and returns the message that ends it.
+func takeRead(t *testing.T, reqs *[]request) tea.Msg {
+	t.Helper()
+	for i, q := range *reqs {
+		if _, ok := q.msg.(readMsg); ok {
+			*reqs = slices.Delete(*reqs, i, i+1)
+			return q.msg
+		}
+	}
+	t.Fatalf("no value read waiting in %v", *reqs)
+	return nil
+}
+
 // The three tests below replay the counterexamples TLC finds with one safeguard switched off.
 
 func TestStaleValueReplyIsDropped(t *testing.T) { // spec config MC_noseq
@@ -146,11 +180,11 @@ func TestStaleValueReplyIsDropped(t *testing.T) { // spec config MC_noseq
 	m.Init()
 	scan := take(t, &reqs, "scan")
 	m = update(t, m, scanMsg{gen: scan.gen, next: "0", keys: []string{"a"}})
-	m = update(t, m, take(t, &reqs, "after").msg)
+	m = update(t, m, takeRead(t, &reqs))
 	first := take(t, &reqs, "value")
 
 	m = update(t, m, key("r")) // a changed, so the user reloads it
-	m = update(t, m, take(t, &reqs, "after").msg)
+	m = update(t, m, takeRead(t, &reqs))
 	second := take(t, &reqs, "value")
 
 	m = update(t, m, valueMsg{seq: second.seq, val: value{key: "a", typ: "string", str: "new"}})
@@ -191,7 +225,7 @@ func TestNewPatternDropsReadInFlight(t *testing.T) {
 	m.Init()
 	scan := take(t, &reqs, "scan")
 	m = update(t, m, scanMsg{gen: scan.gen, next: "0", keys: []string{"a"}})
-	m = update(t, m, take(t, &reqs, "after").msg)
+	m = update(t, m, takeRead(t, &reqs))
 	read := take(t, &reqs, "value")
 
 	m = update(t, m, key("/"))
@@ -223,7 +257,8 @@ func simulate(t *testing.T, seed uint64) {
 		t.Helper()
 		t.Fatalf("seed %d: "+format, append([]any{seed}, args...)...)
 	}
-	r := &fakeRedis{keys: []string{"a", "b", "c", "d", "e", "f"}, slots: 3, db: map[string]int{}}
+	// Keys with ":" form groups in the tree, so the cursor moves over groups too.
+	r := &fakeRedis{keys: []string{"a", "b:1", "b:2", "c:x:1", "c:x:2", "c:y", "d", "n:2:a", "n:10:b", "n:010:c", "n:1x"}, slots: 3, db: map[string]int{}}
 	for _, k := range r.keys {
 		if rng.IntN(2) == 0 {
 			r.db[k] = 1
@@ -249,9 +284,10 @@ func simulate(t *testing.T, seed uint64) {
 		if m.seq != seq { // a new value request
 			seq, selClock = m.seq, r.clock
 		}
-		if !slices.IsSorted(m.keys) || len(slices.Compact(slices.Clone(m.keys))) != len(m.keys) {
+		if !slices.IsSortedFunc(m.keys, natCompare) || len(slices.Compact(slices.Clone(m.keys))) != len(m.keys) {
 			fail("NoDuplicates: keys %v", m.keys)
 		}
+		checkGroups(t, m)
 		listed := map[string]bool{}
 		for _, k := range m.keys {
 			listed[k] = true
@@ -265,6 +301,9 @@ func simulate(t *testing.T, seed uint64) {
 					fail("ScanComplete: %q existed for the whole scan but isn't listed: %v", k, m.keys)
 				}
 			}
+		}
+		if m.cur < len(m.rows) && m.rows[m.cur].id() == m.curID && m.rows[m.cur].group && (m.selected != "" || m.val != nil) {
+			fail("the cursor is on group %q but the pane holds %q", m.rows[m.cur].name, m.selected)
 		}
 		if !m.loading && m.val != nil {
 			if m.val.key != m.selected {
@@ -298,7 +337,7 @@ func simulate(t *testing.T, seed uint64) {
 		}
 	}
 
-	presses := []string{"down", "down", "up", "pgdown", "home", "end", "r"}
+	presses := []string{"down", "down", "up", "pgdown", "home", "end", "right", "right", "left", "esc", "r"}
 	env, user := 3+rng.IntN(5), 3+rng.IntN(5)
 	for env+user+len(reqs)+len(replies) > 0 {
 		switch n := rng.IntN(4); {
@@ -326,6 +365,7 @@ func simulate(t *testing.T, seed uint64) {
 
 	// Redis stops changing. A rescan, read to the end, must list exactly the keys that exist,
 	// and the pane must show the selected key's current value.
+	m = update(t, m, key("esc")) // in the value pane, r reloads only the value
 	m = update(t, m, key("r"))
 	check()
 	drain()
@@ -333,6 +373,7 @@ func simulate(t *testing.T, seed uint64) {
 		if i > 100 {
 			fail("the scan never finished: %d keys, scanning %v", len(m.keys), m.scanning)
 		}
+		m = update(t, m, key("esc")) // the value pane may have focus
 		m = update(t, m, key("end"))
 		check()
 		drain()
@@ -341,7 +382,7 @@ func simulate(t *testing.T, seed uint64) {
 	for k := range r.db {
 		want = append(want, k)
 	}
-	slices.Sort(want)
+	slices.SortFunc(want, natCompare)
 	if !slices.Equal(m.keys, want) {
 		fail("after the final scan the list is %v, Redis has %v", m.keys, want)
 	}
@@ -356,5 +397,89 @@ func simulate(t *testing.T, seed uint64) {
 		if got := m.val.str[:strings.Index(m.val.str, "@")]; ok && got != strconv.Itoa(ver) {
 			fail("pane shows version %s of %q, Redis has %d", got, m.selected, ver)
 		}
+	}
+}
+
+func TestTreeGroupsKeysByPrefix(t *testing.T) {
+	var reqs []request
+	m := newTestModel(&reqs)
+	scan := take(t, &reqs, "scan")
+	m = update(t, m, scanMsg{gen: scan.gen, next: "0",
+		keys: []string{"user:1:name", "user:1:mail", "user:2:name", "cache:a", "solo:key", "plain", "job:run:1", "job:run:2"}})
+	names := func() []string {
+		var out []string
+		for _, r := range m.rows {
+			out = append(out, strings.Repeat(".", r.depth)+r.label)
+		}
+		return out
+	}
+	// A prefix with one key isn't a group, and a group holding one group is one row.
+	if got := names(); !slices.Equal(got, []string{"cache:a", "job:run:", "plain", "solo:key", "user:"}) {
+		t.Fatalf("rows %v", got)
+	}
+	if m.rows[0].group || m.selected != "cache:a" {
+		t.Fatalf("cursor on %q", m.selected)
+	}
+	m = update(t, m, key("end"))
+	if m.selected != "" || !m.rows[m.cur].group {
+		t.Fatalf("on a group the pane must be empty, selected %q", m.selected)
+	}
+	m = update(t, m, key("right"))
+	m = update(t, m, key("down"))
+	m = update(t, m, key("right"))
+	if got := names(); !slices.Equal(got, []string{"cache:a", "job:run:", "plain", "solo:key", "user:", ".1:", "..mail", "..name", ".2:name"}) {
+		t.Fatalf("rows %v", got)
+	}
+	m = update(t, m, key("down"))
+	if m.selected != "user:1:mail" {
+		t.Fatalf("selected %q", m.selected)
+	}
+	m = update(t, m, key("left")) // back to the parent group
+	if r := m.rows[m.cur]; !r.group || r.name != "user:1:" || m.selected != "" {
+		t.Fatalf("cursor on %+v, selected %q", r, m.selected)
+	}
+}
+
+func TestNewKeyOpensGroupAroundCursor(t *testing.T) {
+	var reqs []request
+	m := newTestModel(&reqs)
+	scan := take(t, &reqs, "scan")
+	m = update(t, m, scanMsg{gen: scan.gen, next: "5", keys: []string{"job:1"}})
+	if m.selected != "job:1" {
+		t.Fatalf("selected %q", m.selected)
+	}
+	scan = take(t, &reqs, "scan")
+	m = update(t, m, scanMsg{gen: scan.gen, next: "0", keys: []string{"job:2"}})
+	if r := m.rows[m.cur]; r.name != "job:1" || r.id() != m.curID {
+		t.Fatalf("cursor moved to %+v", r)
+	}
+}
+
+// checkGroups checks that every group row counts exactly the keys with its prefix, which
+// fails if sorting ever splits a group's keys apart.
+func checkGroups(t *testing.T, m model) {
+	t.Helper()
+	for _, r := range m.rows {
+		if !r.group {
+			continue
+		}
+		n := 0
+		for _, k := range m.keys {
+			if strings.HasPrefix(k, r.name) {
+				n++
+			}
+		}
+		if n != r.count {
+			t.Fatalf("group %q counts %d keys, %d have its prefix: %v", r.name, r.count, n, m.keys)
+		}
+	}
+}
+
+func TestNatCompare(t *testing.T) {
+	keys := []string{"user:10", "user:2", "user:1", "a", "user:02", "user:1:x", "user:b", "item9", "item10"}
+	slices.SortFunc(keys, natCompare)
+	want := []string{"a", "item9", "item10", "user:1", "user:1:x", "user:02", "user:2", "user:10", "user:b"}
+	if !slices.Equal(keys, want) {
+		t.Fatalf("got %v", keys)
 	}
 }

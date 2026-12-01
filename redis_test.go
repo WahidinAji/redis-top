@@ -208,7 +208,7 @@ func (s *session) send(msg tea.Msg) {
 		next, cmd := s.m.Update(msg)
 		s.m = next.(model)
 		s.run(cmd)
-		if !slices.IsSorted(s.m.keys) || len(slices.Compact(slices.Clone(s.m.keys))) != len(s.m.keys) {
+		if !slices.IsSortedFunc(s.m.keys, natCompare) || len(slices.Compact(slices.Clone(s.m.keys))) != len(s.m.keys) {
 			s.t.Fatalf("NoDuplicates: keys %v", s.m.keys)
 		}
 		if !s.m.loading && s.m.val != nil && s.m.val.key != s.m.selected {
@@ -319,7 +319,8 @@ func TestLiveSession(t *testing.T) {
 			}
 		}
 	}()
-	presses := []tea.Msg{key("down"), key("down"), key("up"), key("pgdown"), key("end"), key("home"), key("r")}
+	presses := []tea.Msg{key("down"), key("down"), key("up"), key("pgdown"), key("end"), key("home"),
+		key("right"), key("right"), key("left"), key("esc"), key("r")}
 	rng := rand.New(rand.NewPCG(3, 4))
 	for end := time.Now().Add(2 * time.Second); time.Now().Before(end); {
 		select {
@@ -333,13 +334,19 @@ func TestLiveSession(t *testing.T) {
 	wg.Wait()
 	time.Sleep(60 * time.Millisecond) // let the last short TTLs expire
 
+	s.send(key("esc"))
 	s.send(key("r"))
 	for !s.m.done {
 		s.until("the scan pauses or ends", func(m model) bool { return !m.scanning })
 		if s.m.scanErr != nil {
 			t.Fatal(s.m.scanErr)
 		}
+		s.send(key("esc"))
 		s.send(key("end"))
+	}
+	for s.m.rows[s.m.cur].group { // open groups until the cursor is on a key
+		s.send(key("right"))
+		s.send(key("down"))
 	}
 	s.until("the value arrives", func(m model) bool { return !m.loading })
 
@@ -347,7 +354,7 @@ func TestLiveSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	slices.Sort(want)
+	slices.SortFunc(want, natCompare)
 	if !slices.Equal(s.m.keys, want) {
 		t.Errorf("list has %d keys, Redis %d", len(s.m.keys), len(want))
 	}

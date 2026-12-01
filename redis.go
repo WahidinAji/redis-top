@@ -269,12 +269,51 @@ func stringList(res any) ([]string, error) {
 	return out, nil
 }
 
-// An info is the header's server summary.
+// A meta is what the key list shows next to a key.
+type meta struct {
+	typ          string // "none" once the key is gone
+	pttl, memory int64
+	at           time.Time
+}
+
+// readMeta reads the type, TTL and memory use of a few keys in one round trip.
+func (r reader) readMeta(ctx context.Context, keys []string) map[string]meta {
+	var cmds [][]any
+	for _, k := range keys {
+		cmds = append(cmds, []any{"type", k}, []any{"pttl", k}, []any{"memory", "usage", k})
+	}
+	res, _ := r.pipe(ctx, cmds...)
+	out := map[string]meta{}
+	if res == nil {
+		return out
+	}
+	now := time.Now()
+	for i, k := range keys {
+		typ, err := res[3*i].Text()
+		if err != nil {
+			continue
+		}
+		v := meta{typ: typ, memory: -1, at: now}
+		v.pttl, _ = res[3*i+1].Int64()
+		if n, err := res[3*i+2].Int64(); err == nil {
+			v.memory = n
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// An info is one INFO reading, for the header and the stats panels.
 type info struct {
-	version, role, memory string
-	clients, ops, keys    int64
-	hits, misses          int64
-	uptime                time.Duration
+	at                      time.Time
+	version, role           string
+	memory, peak, maxmemory int64
+	frag                    float64
+	clients, blocked, ops   int64
+	keys, expired, evicted  int64
+	hits, misses, commands  int64
+	inKbps, outKbps         float64
+	uptime                  time.Duration
 }
 
 func (r reader) readInfo(ctx context.Context) (info, error) {
@@ -283,7 +322,7 @@ func (r reader) readInfo(ctx context.Context) (info, error) {
 		return info{}, err
 	}
 	text, _ := cmds[0].Text()
-	var in info
+	in := info{at: time.Now()}
 	in.keys, _ = cmds[1].Int64()
 	for _, line := range strings.Split(text, "\n") {
 		k, v, ok := strings.Cut(strings.TrimSpace(line), ":")
@@ -291,21 +330,40 @@ func (r reader) readInfo(ctx context.Context) (info, error) {
 			continue
 		}
 		n, _ := strconv.ParseInt(v, 10, 64)
+		f, _ := strconv.ParseFloat(v, 64)
 		switch k {
 		case "redis_version":
 			in.version = v
 		case "role":
 			in.role = v
-		case "used_memory_human":
-			in.memory = v
+		case "used_memory":
+			in.memory = n
+		case "used_memory_peak":
+			in.peak = n
+		case "maxmemory":
+			in.maxmemory = n
+		case "mem_fragmentation_ratio":
+			in.frag = f
 		case "connected_clients":
 			in.clients = n
+		case "blocked_clients":
+			in.blocked = n
 		case "instantaneous_ops_per_sec":
 			in.ops = n
+		case "instantaneous_input_kbps":
+			in.inKbps = f
+		case "instantaneous_output_kbps":
+			in.outKbps = f
+		case "total_commands_processed":
+			in.commands = n
 		case "keyspace_hits":
 			in.hits = n
 		case "keyspace_misses":
 			in.misses = n
+		case "expired_keys":
+			in.expired = n
+		case "evicted_keys":
+			in.evicted = n
 		case "uptime_in_seconds":
 			in.uptime = time.Duration(n) * time.Second
 		}

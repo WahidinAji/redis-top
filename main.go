@@ -21,7 +21,7 @@ type config struct {
 	addr, socket, container string
 	db                      int
 	user, passwordFile      string
-	name, pattern           string
+	name, pattern, delim    string
 	label                   string // where Redis is, for the header
 }
 
@@ -48,6 +48,7 @@ func main() {
 	flag.StringVar(&cfg.passwordFile, "password_file", "", "file whose first line is the password; $REDISCLI_AUTH also works")
 	flag.StringVar(&cfg.name, "name", "", "label shown in the header")
 	flag.StringVar(&cfg.pattern, "match", "", "starting MATCH pattern, e.g. 'session:*'")
+	flag.StringVar(&cfg.delim, "delim", ":", "separator that groups keys in the tree")
 	flag.StringVar(&themeName, "theme", "", "dark, light or terminal (default: the last one picked with t, else dark)")
 	flag.Parse()
 

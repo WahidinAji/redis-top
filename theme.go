@@ -37,8 +37,12 @@ func applyTheme(t theme) {
 	sDim = lipgloss.NewStyle().Foreground(cDim)
 	sBorder = lipgloss.NewStyle().Foreground(cBorder)
 	sSel = lipgloss.NewStyle().Reverse(true)
+	sSelDim = lipgloss.NewStyle().Background(t.border)
+	cChipFg = "0"
 	if t.selBg != "" {
 		sSel = lipgloss.NewStyle().Foreground(t.selFg).Background(t.selBg)
+		sSelDim = lipgloss.NewStyle().Foreground(t.fg).Background(t.border)
+		cChipFg = t.bg
 	}
 	paintPrefix = ""
 	if t.bg != "" {

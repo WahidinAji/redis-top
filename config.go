@@ -18,9 +18,10 @@ import (
 //	password_file = ~/.config/redis-top/shop.pass  # file whose first line is the password
 //	name          = shop                           # header label
 //	match         = session:*                      # starting MATCH pattern
+//	delim         = :                              # separator that groups keys in the tree
 //
 // Flags override the profile.
-var profileKeys = []string{"addr", "socket", "container", "db", "user", "password_file", "name", "match"}
+var profileKeys = []string{"addr", "socket", "container", "db", "user", "password_file", "name", "match", "delim"}
 
 func configDir() string {
 	dir, err := os.UserConfigDir()

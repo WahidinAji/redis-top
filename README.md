@@ -1,8 +1,9 @@
 # redis-top
 
-`redis-top` is a read-only terminal viewer for Redis. The left pane lists keys, and the right
-pane shows the selected key's value, type, encoding, TTL and memory use. The header shows the
-server's memory, clients, operations per second, hit rate and key count.
+`redis-top` is a read-only terminal viewer for Redis. Four panels at the top graph the last
+few minutes of operations per second, memory, misses per second and network traffic. Below
+them, a tree folds keys on `:` into groups, with each key's type, TTL and size, and the right
+pane shows the selected key's value.
 
 It walks the keyspace with `SCAN`, never `KEYS`, so it doesn't block Redis on a large database.
 It sends only the read commands listed in [`redis.go`](redis.go) and refuses everything else.
@@ -63,6 +64,7 @@ user          = viewer
 password_file = ~/.config/redis-top/shop.pass
 name          = shop                # header label
 match         = session:*           # starting MATCH pattern
+delim         = :                   # separator that groups keys in the tree
 ```
 
 Use `addr` or `socket` instead of `container` for Redis outside Docker. Flags with the same
@@ -73,15 +75,21 @@ names override the profile.
 | Key | Action |
 |---|---|
 | `↑` `↓` `pgup` `pgdn` `home` `end` | Move through the keys. |
-| `enter` | Scroll the value. `esc` goes back to the keys. |
+| `→` or `enter` | Open a group. On a key, move to the value pane to scroll it; `esc` comes back. |
+| `←` | Close a group, or go to the parent group. |
 | `/` | Set the `MATCH` pattern, such as `user:*`. An empty pattern matches every key. |
 | `r` | Scan again and reload the selected value. |
 | `t` | Cycle through dark, light and terminal themes. redis-top saves your choice. |
 | `q` | Quit. |
 
-The list shows keys in sorted order. redis-top loads 10,000 keys, then loads more when you
-move near the end. Values show up to 200 elements, or the first 64 KB of a string. JSON strings
-are indented, and binary strings show as a hex dump.
+Keys sort with numbers in order, so `user:2` comes before `user:10`. A group that holds only
+one group shows as one row, such as `cache:product:`. Use `-delim` to group on another
+separator. redis-top reads the type, TTL and size of the rows on screen only, and reads them
+again after 10 seconds.
+
+redis-top loads 10,000 keys, then loads more when you move near the end. Values show up to 200
+elements, or the first 64 KB of a string. JSON strings are indented and coloured, and binary
+strings show as a hex dump. The panels hide when the terminal is smaller than 90×24.
 
 ## Read-only
 
